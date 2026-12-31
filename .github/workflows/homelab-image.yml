@@ -1,0 +1,62 @@
+# Suhas's homelab image. This file is the only difference from the official Grist release.
+# Pushing to the "homelab" branch builds an ARM image and stores it as ghcr.io/suh4s/grist-core:<version>.
+name: Homelab image
+
+on:
+  push:
+    branches: [homelab]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: homelab-image
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the Grist version
+        id: v
+        run: echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Community edition: no closed add-ons go in. "release" only adds the optional
+      # switch to the full edition in the admin page.
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          load: true
+          tags: ghcr.io/suh4s/grist-core:${{ steps.v.outputs.version }}
+          build-args: |
+            GRIST_BUILD_CHANNEL=release
+            GRIST_BUILD_COMMIT=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/suh4s/grist-core
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start it once before publishing
+        run: |
+          docker run -d --name grist -p 8484:8484 -e GRIST_SANDBOX_FLAVOR=gvisor \
+            ghcr.io/suh4s/grist-core:${{ steps.v.outputs.version }}
+          for i in $(seq 60); do curl -fsS localhost:8484/status && exit 0; sleep 2; done
+          docker logs grist; exit 1
+
+      - name: Publish
+        run: docker push ghcr.io/suh4s/grist-core:${{ steps.v.outputs.version }}
